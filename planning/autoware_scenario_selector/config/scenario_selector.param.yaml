@@ -6,3 +6,8 @@
       th_stopped_time_sec: 1.0
       th_stopped_velocity_mps: 0.01
       enable_mode_switching: true
+      # Off-road (Nav2) scenario: off by default to preserve stock behavior.
+      # Set true to let scenario_selector activate OFFROAD while an off-road goal
+      # (input/offroad_goal) is set and unreached.
+      enable_offroad: false
+      th_offroad_goal_reached_distance_m: 1.0

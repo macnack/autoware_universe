@@ -138,6 +138,9 @@ autoware_planning_msgs::msg::Trajectory::ConstSharedPtr ScenarioSelectorNode::ge
   if (scenario == autoware_internal_planning_msgs::msg::Scenario::PARKING) {
     return parking_trajectory_;
   }
+  if (scenario == autoware_internal_planning_msgs::msg::Scenario::OFFROAD) {
+    return offroad_trajectory_;
+  }
   RCLCPP_ERROR_STREAM(this->get_logger(), "invalid scenario argument: " << scenario);
   return lane_driving_trajectory_;
 }
@@ -179,6 +182,27 @@ std::string ScenarioSelectorNode::selectScenarioByPosition()
 void ScenarioSelectorNode::updateCurrentScenario()
 {
   const auto prev_scenario = current_scenario_;
+
+  // OFFROAD overrides position-based selection while an off-road goal is active.
+  if (enable_offroad_ && offroad_goal_active_) {
+    const auto is_stopped_for_offroad = isStopped(twist_buffer_, th_stopped_velocity_mps_);
+    if (!isOffroadGoalReached(is_stopped_for_offroad)) {
+      current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::OFFROAD;
+      if (current_scenario_ != prev_scenario) {
+        lane_driving_stop_time_ = {};
+        empty_parking_trajectory_time_ = {};
+        RCLCPP_DEBUG_STREAM(
+          this->get_logger(), "scenario changed: " << prev_scenario << " -> " << current_scenario_);
+      }
+      return;
+    }
+    // off-road goal reached: clear the latch and fall back to position-based selection.
+    offroad_goal_active_ = false;
+    current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::EMPTY;
+    if (route_handler_ && route_) {
+      current_scenario_ = selectScenarioByPosition();
+    }
+  }
 
   const auto scenario_trajectory = getScenarioTrajectory(current_scenario_);
   const auto is_near_trajectory_end =
@@ -249,6 +273,17 @@ bool ScenarioSelectorNode::isSwitchToLaneDriving()
   return duration > empty_parking_trajectory_timeout_s;
 }
 
+bool ScenarioSelectorNode::isOffroadGoalReached(const bool is_stopped) const
+{
+  if (!offroad_goal_ || !current_pose_) {
+    return true;
+  }
+  const auto & ego = current_pose_->pose.pose.position;
+  const auto & goal = offroad_goal_->pose.position;
+  const double distance = std::hypot(ego.x - goal.x, ego.y - goal.y);
+  return is_stopped && distance <= th_offroad_goal_reached_distance_m_;
+}
+
 bool ScenarioSelectorNode::isAutonomous() const
 {
   return operation_mode_state_->mode ==
@@ -311,17 +346,6 @@ bool ScenarioSelectorNode::isDataReady()
     return false;
   }
 
-  if (!route_handler_) {
-    RCLCPP_INFO_THROTTLE(
-      this->get_logger(), *this->get_clock(), 5000, "Waiting for route handler.");
-    return false;
-  }
-
-  if (!route_) {
-    RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "Waiting for route.");
-    return false;
-  }
-
   if (!twist_) {
     RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "Waiting for twist.");
     return false;
@@ -330,6 +354,23 @@ bool ScenarioSelectorNode::isDataReady()
   if (!operation_mode_state_) {
     RCLCPP_INFO_THROTTLE(
       this->get_logger(), *this->get_clock(), 5000, "Waiting for operation mode state.");
+    return false;
+  }
+
+  // Off-road (Nav2) navigation is driven by an off-road goal, not a lanelet route,
+  // so it does not require the route / route_handler to be ready.
+  if (enable_offroad_ && offroad_goal_active_) {
+    return true;
+  }
+
+  if (!route_handler_) {
+    RCLCPP_INFO_THROTTLE(
+      this->get_logger(), *this->get_clock(), 5000, "Waiting for route handler.");
+    return false;
+  }
+
+  if (!route_) {
+    RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 5000, "Waiting for route.");
     return false;
   }
 
@@ -377,14 +418,20 @@ void ScenarioSelectorNode::onTimer()
 
   // Initialize Scenario
   if (current_scenario_ == autoware_internal_planning_msgs::msg::Scenario::EMPTY) {
-    current_scenario_ = selectScenarioByPosition();
+    if (enable_offroad_ && offroad_goal_active_) {
+      current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::OFFROAD;
+    } else {
+      current_scenario_ = selectScenarioByPosition();
+    }
   }
 
   updateCurrentScenario();
   autoware_internal_planning_msgs::msg::Scenario scenario;
   scenario.current_scenario = current_scenario_;
 
-  if (current_scenario_ == autoware_internal_planning_msgs::msg::Scenario::PARKING) {
+  if (
+    current_scenario_ == autoware_internal_planning_msgs::msg::Scenario::PARKING ||
+    current_scenario_ == autoware_internal_planning_msgs::msg::Scenario::OFFROAD) {
     scenario.activating_scenarios.push_back(current_scenario_);
   }
 
@@ -421,6 +468,26 @@ void ScenarioSelectorNode::onParkingTrajectory(
   publishTrajectory(msg);
 }
 
+void ScenarioSelectorNode::onOffroadTrajectory(
+  const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg)
+{
+  offroad_trajectory_ = msg;
+
+  if (current_scenario_ != autoware_internal_planning_msgs::msg::Scenario::OFFROAD) {
+    return;
+  }
+
+  publishTrajectory(msg);
+}
+
+void ScenarioSelectorNode::onOffroadGoal(const geometry_msgs::msg::PoseStamped::ConstSharedPtr msg)
+{
+  offroad_goal_ = msg;
+  if (enable_offroad_) {
+    offroad_goal_active_ = true;
+  }
+}
+
 void ScenarioSelectorNode::publishTrajectory(
   const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg)
 {
@@ -446,6 +513,9 @@ ScenarioSelectorNode::ScenarioSelectorNode(const rclcpp::NodeOptions & node_opti
   th_stopped_time_sec_(this->declare_parameter<double>("th_stopped_time_sec")),
   th_stopped_velocity_mps_(this->declare_parameter<double>("th_stopped_velocity_mps")),
   enable_mode_switching_(this->declare_parameter<bool>("enable_mode_switching")),
+  enable_offroad_(this->declare_parameter<bool>("enable_offroad", false)),
+  th_offroad_goal_reached_distance_m_(
+    this->declare_parameter<double>("th_offroad_goal_reached_distance_m", 1.0)),
   is_parking_completed_(false)
 {
   lane_driving_stop_time_ = {};
@@ -459,6 +529,14 @@ ScenarioSelectorNode::ScenarioSelectorNode(const rclcpp::NodeOptions & node_opti
   sub_parking_trajectory_ = this->create_subscription<autoware_planning_msgs::msg::Trajectory>(
     "input/parking/trajectory", rclcpp::QoS{1},
     std::bind(&ScenarioSelectorNode::onParkingTrajectory, this, std::placeholders::_1));
+
+  sub_offroad_trajectory_ = this->create_subscription<autoware_planning_msgs::msg::Trajectory>(
+    "input/offroad/trajectory", rclcpp::QoS{1},
+    std::bind(&ScenarioSelectorNode::onOffroadTrajectory, this, std::placeholders::_1));
+
+  sub_offroad_goal_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
+    "input/offroad_goal", rclcpp::QoS{1},
+    std::bind(&ScenarioSelectorNode::onOffroadGoal, this, std::placeholders::_1));
 
   sub_lanelet_map_ = this->create_subscription<autoware_map_msgs::msg::LaneletMapBin>(
     "input/lanelet_map", rclcpp::QoS{1}.transient_local(),

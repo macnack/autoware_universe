@@ -27,6 +27,7 @@
 #include <autoware_map_msgs/msg/lanelet_map_bin.hpp>
 #include <autoware_planning_msgs/msg/lanelet_route.hpp>
 #include <autoware_planning_msgs/msg/trajectory.hpp>
+#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/twist_stamped.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <std_msgs/msg/bool.hpp>
@@ -57,6 +58,8 @@ public:
   void onRoute(const autoware_planning_msgs::msg::LaneletRoute::ConstSharedPtr msg);
   void onLaneDrivingTrajectory(const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg);
   void onParkingTrajectory(const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg);
+  void onOffroadTrajectory(const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg);
+  void onOffroadGoal(const geometry_msgs::msg::PoseStamped::ConstSharedPtr msg);
   void publishTrajectory(const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg);
 
   void updateCurrentScenario();
@@ -71,6 +74,7 @@ private:
   bool isEmptyParkingTrajectory() const;
   bool isSwitchToLaneDriving();
   bool isSwitchToParking(const bool is_stopped);
+  bool isOffroadGoalReached(const bool is_stopped) const;
 
   inline bool isCurrentLaneDriving() const
   {
@@ -82,6 +86,11 @@ private:
     return current_scenario_ == autoware_internal_planning_msgs::msg::Scenario::PARKING;
   }
 
+  inline bool isCurrentOffroad() const
+  {
+    return current_scenario_ == autoware_internal_planning_msgs::msg::Scenario::OFFROAD;
+  }
+
   rclcpp::TimerBase::SharedPtr timer_;
 
   // subscribers
@@ -90,6 +99,8 @@ private:
   rclcpp::Subscription<autoware_planning_msgs::msg::Trajectory>::SharedPtr
     sub_lane_driving_trajectory_;
   rclcpp::Subscription<autoware_planning_msgs::msg::Trajectory>::SharedPtr sub_parking_trajectory_;
+  rclcpp::Subscription<autoware_planning_msgs::msg::Trajectory>::SharedPtr sub_offroad_trajectory_;
+  rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr sub_offroad_goal_;
   rclcpp::Publisher<autoware_planning_msgs::msg::Trajectory>::SharedPtr pub_trajectory_;
   rclcpp::Publisher<autoware_internal_planning_msgs::msg::Scenario>::SharedPtr pub_scenario_;
   rclcpp::Publisher<autoware_internal_debug_msgs::msg::Float64Stamped>::SharedPtr
@@ -105,6 +116,8 @@ private:
   autoware_adapi_v1_msgs::msg::OperationModeState::ConstSharedPtr operation_mode_state_;
   autoware_planning_msgs::msg::Trajectory::ConstSharedPtr lane_driving_trajectory_;
   autoware_planning_msgs::msg::Trajectory::ConstSharedPtr parking_trajectory_;
+  autoware_planning_msgs::msg::Trajectory::ConstSharedPtr offroad_trajectory_;
+  geometry_msgs::msg::PoseStamped::ConstSharedPtr offroad_goal_;
   autoware_planning_msgs::msg::LaneletRoute::ConstSharedPtr route_;
   nav_msgs::msg::Odometry::ConstSharedPtr current_pose_;
   geometry_msgs::msg::TwistStamped::ConstSharedPtr twist_;
@@ -122,7 +135,10 @@ private:
   double th_stopped_time_sec_;
   double th_stopped_velocity_mps_;
   bool enable_mode_switching_;
+  bool enable_offroad_;
+  double th_offroad_goal_reached_distance_m_;
   bool is_parking_completed_;
+  bool offroad_goal_active_{false};
 
   boost::optional<rclcpp::Time> lane_driving_stop_time_;
   boost::optional<rclcpp::Time> empty_parking_trajectory_time_;
