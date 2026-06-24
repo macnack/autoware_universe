@@ -24,6 +24,7 @@
 #include <lanelet2_core/geometry/Point.h>
 #include <lanelet2_core/geometry/Polygon.h>
 
+#include <cmath>
 #include <deque>
 #include <memory>
 #include <string>
@@ -193,6 +194,9 @@ void ScenarioSelectorNode::updateCurrentScenario()
       if (route_handler_ && route_) {
         current_scenario_ = selectScenarioByPosition();
       }
+      RCLCPP_INFO(
+        this->get_logger(),
+        "Off-road goal reached; latch cleared, returning to on-road scenario selection.");
     } else if (
       prev_scenario == autoware_internal_planning_msgs::msg::Scenario::OFFROAD ||
       is_stopped_for_offroad) {
@@ -204,13 +208,20 @@ void ScenarioSelectorNode::updateCurrentScenario()
       if (current_scenario_ != prev_scenario) {
         lane_driving_stop_time_ = {};
         empty_parking_trajectory_time_ = {};
-        RCLCPP_DEBUG_STREAM(
-          this->get_logger(), "scenario changed: " << prev_scenario << " -> " << current_scenario_);
+        RCLCPP_INFO(
+          this->get_logger(),
+          "Switching to OFFROAD (vehicle stopped); Nav2 now owns /planning/trajectory.");
       }
       return;
+    } else {
+      // off-road goal pending but the vehicle is still moving on-road -> keep the
+      // current on-road scenario this tick; switch once stopped.
+      RCLCPP_INFO_THROTTLE(
+        this->get_logger(), *this->get_clock(), 3000,
+        "Off-road goal pending; staying on-road until the vehicle stops "
+        "(stopped threshold %.2f m/s).",
+        th_stopped_velocity_mps_);
     }
-    // else: off-road goal pending but the vehicle is still moving on-road -> fall
-    // through and keep the current on-road scenario this tick (switch once stopped).
   }
 
   const auto scenario_trajectory = getScenarioTrajectory(current_scenario_);
@@ -500,10 +511,36 @@ void ScenarioSelectorNode::onOffroadTrajectory(
 
 void ScenarioSelectorNode::onOffroadGoal(const geometry_msgs::msg::PoseStamped::ConstSharedPtr msg)
 {
-  offroad_goal_ = msg;
-  if (enable_offroad_) {
-    offroad_goal_active_ = true;
+  if (!enable_offroad_) {
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 5000,
+      "Received an off-road goal but enable_offroad is false; ignoring it.");
+    return;
   }
+
+  // Validate the goal before latching: a malformed goal must not silently flip the
+  // whole stack into off-road. NOTE: this is only a sanity guard. Full continuity
+  // validation between the on-road and off-road trajectories at the switch point is
+  // still TODO (see DEPLOYMENT_READINESS.md, "switching safety").
+  const auto & p = msg->pose.position;
+  const auto & q = msg->pose.orientation;
+  const bool finite_pos = std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+  const double quat_norm = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+  const bool valid_quat = std::isfinite(quat_norm) && quat_norm > 1e-3;
+  if (msg->header.frame_id.empty() || !finite_pos || !valid_quat) {
+    RCLCPP_ERROR(
+      this->get_logger(),
+      "Rejecting invalid off-road goal (frame_id='%s', finite_position=%d, valid_orientation=%d).",
+      msg->header.frame_id.c_str(), static_cast<int>(finite_pos), static_cast<int>(valid_quat));
+    return;
+  }
+
+  offroad_goal_ = msg;
+  offroad_goal_active_ = true;
+  RCLCPP_INFO(
+    this->get_logger(),
+    "Off-road goal accepted at (%.2f, %.2f) [%s]; OFFROAD engages once the vehicle is stopped.",
+    p.x, p.y, msg->header.frame_id.c_str());
 }
 
 void ScenarioSelectorNode::onOffroadCancel(const std_msgs::msg::Bool::ConstSharedPtr msg)
