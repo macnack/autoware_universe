@@ -186,7 +186,20 @@ void ScenarioSelectorNode::updateCurrentScenario()
   // OFFROAD overrides position-based selection while an off-road goal is active.
   if (enable_offroad_ && offroad_goal_active_) {
     const auto is_stopped_for_offroad = isStopped(twist_buffer_, th_stopped_velocity_mps_);
-    if (!isOffroadGoalReached(is_stopped_for_offroad)) {
+    if (isOffroadGoalReached(is_stopped_for_offroad)) {
+      // off-road goal reached: clear the latch and fall back to position-based selection.
+      offroad_goal_active_ = false;
+      current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::EMPTY;
+      if (route_handler_ && route_) {
+        current_scenario_ = selectScenarioByPosition();
+      }
+    } else if (
+      prev_scenario == autoware_internal_planning_msgs::msg::Scenario::OFFROAD ||
+      is_stopped_for_offroad) {
+      // Switch INTO off-road only once the vehicle is stopped, so an off-road goal
+      // set while driving on-road does not yank the car off its route mid-motion;
+      // it takes over once the vehicle comes to a stop. Once in OFFROAD we stay
+      // (Nav2 then drives the vehicle, so it is moving by design).
       current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::OFFROAD;
       if (current_scenario_ != prev_scenario) {
         lane_driving_stop_time_ = {};
@@ -196,12 +209,8 @@ void ScenarioSelectorNode::updateCurrentScenario()
       }
       return;
     }
-    // off-road goal reached: clear the latch and fall back to position-based selection.
-    offroad_goal_active_ = false;
-    current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::EMPTY;
-    if (route_handler_ && route_) {
-      current_scenario_ = selectScenarioByPosition();
-    }
+    // else: off-road goal pending but the vehicle is still moving on-road -> fall
+    // through and keep the current on-road scenario this tick (switch once stopped).
   }
 
   const auto scenario_trajectory = getScenarioTrajectory(current_scenario_);
@@ -423,7 +432,11 @@ void ScenarioSelectorNode::onTimer()
 
   // Initialize Scenario
   if (current_scenario_ == autoware_internal_planning_msgs::msg::Scenario::EMPTY) {
-    if (enable_offroad_ && offroad_goal_active_) {
+    // Bootstrap into off-road only when stopped (same gate as updateCurrentScenario),
+    // so an off-road goal cannot preempt on-road motion via the init path either.
+    if (
+      enable_offroad_ && offroad_goal_active_ &&
+      isStopped(twist_buffer_, th_stopped_velocity_mps_)) {
       current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::OFFROAD;
     } else {
       current_scenario_ = selectScenarioByPosition();
