@@ -311,6 +311,11 @@ void ScenarioSelectorNode::onRoute(
   // Otherwise, reset the scenario.
   if (!route_handler_ || route_handler_->getRouteUuid() != msg->uuid) {
     current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::EMPTY;
+    // A new on-road route is an explicit request to drive on-road, so cancel any
+    // active off-road (Nav2) goal. Without this the off-road latch keeps forcing
+    // the OFFROAD scenario and the stack can never switch back to Autoware
+    // lane-driving (the off-road latch otherwise only clears on goal-reached).
+    offroad_goal_active_ = false;
   }
 
   route_ = msg;
@@ -488,6 +493,22 @@ void ScenarioSelectorNode::onOffroadGoal(const geometry_msgs::msg::PoseStamped::
   }
 }
 
+void ScenarioSelectorNode::onOffroadCancel(const std_msgs::msg::Bool::ConstSharedPtr msg)
+{
+  if (!msg->data) {
+    return;
+  }
+  // Explicit request to leave off-road (Nav2) mode, e.g. from the RViz
+  // "Activate ON-ROAD" button. Clear the latch and fall back to position-based
+  // (lane-driving / parking) selection. Useful when the vehicle is off the
+  // lanelet map and a new on-road route cannot be planned to clear it instead.
+  if (offroad_goal_active_) {
+    RCLCPP_INFO(this->get_logger(), "off-road cancel requested: returning to Autoware planning");
+  }
+  offroad_goal_active_ = false;
+  current_scenario_ = autoware_internal_planning_msgs::msg::Scenario::EMPTY;
+}
+
 void ScenarioSelectorNode::publishTrajectory(
   const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg)
 {
@@ -537,6 +558,10 @@ ScenarioSelectorNode::ScenarioSelectorNode(const rclcpp::NodeOptions & node_opti
   sub_offroad_goal_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
     "input/offroad_goal", rclcpp::QoS{1},
     std::bind(&ScenarioSelectorNode::onOffroadGoal, this, std::placeholders::_1));
+
+  sub_offroad_cancel_ = this->create_subscription<std_msgs::msg::Bool>(
+    "input/offroad_cancel", rclcpp::QoS{1},
+    std::bind(&ScenarioSelectorNode::onOffroadCancel, this, std::placeholders::_1));
 
   sub_lanelet_map_ = this->create_subscription<autoware_map_msgs::msg::LaneletMapBin>(
     "input/lanelet_map", rclcpp::QoS{1}.transient_local(),

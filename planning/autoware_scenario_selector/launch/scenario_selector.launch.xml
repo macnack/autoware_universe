@@ -3,6 +3,7 @@
   <arg name="input_parking_trajectory"/>
   <arg name="input_offroad_trajectory" default="/planning/scenario_planning/offroad/trajectory"/>
   <arg name="input_offroad_goal" default="/planning/offroad_goal"/>
+  <arg name="input_offroad_cancel" default="/planning/offroad_cancel"/>
   <arg name="input_lanelet_map"/>
   <arg name="input_route"/>
   <arg name="input_odometry"/>
@@ -20,6 +21,7 @@
     <remap from="input/parking/trajectory" to="$(var input_parking_trajectory)"/>
     <remap from="input/offroad/trajectory" to="$(var input_offroad_trajectory)"/>
     <remap from="input/offroad_goal" to="$(var input_offroad_goal)"/>
+    <remap from="input/offroad_cancel" to="$(var input_offroad_cancel)"/>
     <remap from="input/lanelet_map" to="$(var input_lanelet_map)"/>
     <remap from="input/route" to="$(var input_route)"/>
     <remap from="input/odometry" to="$(var input_odometry)"/>

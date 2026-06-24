@@ -60,6 +60,7 @@ public:
   void onParkingTrajectory(const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg);
   void onOffroadTrajectory(const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg);
   void onOffroadGoal(const geometry_msgs::msg::PoseStamped::ConstSharedPtr msg);
+  void onOffroadCancel(const std_msgs::msg::Bool::ConstSharedPtr msg);
   void publishTrajectory(const autoware_planning_msgs::msg::Trajectory::ConstSharedPtr msg);
 
   void updateCurrentScenario();
@@ -101,6 +102,7 @@ private:
   rclcpp::Subscription<autoware_planning_msgs::msg::Trajectory>::SharedPtr sub_parking_trajectory_;
   rclcpp::Subscription<autoware_planning_msgs::msg::Trajectory>::SharedPtr sub_offroad_trajectory_;
   rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr sub_offroad_goal_;
+  rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr sub_offroad_cancel_;
   rclcpp::Publisher<autoware_planning_msgs::msg::Trajectory>::SharedPtr pub_trajectory_;
   rclcpp::Publisher<autoware_internal_planning_msgs::msg::Scenario>::SharedPtr pub_scenario_;
   rclcpp::Publisher<autoware_internal_debug_msgs::msg::Float64Stamped>::SharedPtr
